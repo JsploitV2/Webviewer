@@ -57,12 +57,28 @@
   </div>
 
   <script>
-    document.getElementById('proxyForm').addEventListener('submit', (e) => {
+    // Register the Service Worker on load so it's ready before navigating
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((err) => {
+          console.error('SW registration failed:', err);
+        });
+      });
+    }
+
+    // Handle form submission and wait briefly if SW is still activating
+    document.getElementById('proxyForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const rawUrl = document.getElementById('urlInput').value.trim();
-      if (rawUrl) {
-        window.location.href = `/proxy?url=${encodeURIComponent(rawUrl)}`;
+      if (!rawUrl) return;
+
+      if ('serviceWorker' in navigator) {
+        try {
+          await navigator.serviceWorker.ready;
+        } catch (_) {}
       }
+
+      window.location.href = `/proxy?url=${encodeURIComponent(rawUrl)}`;
     });
   </script>
 </body>
