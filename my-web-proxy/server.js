@@ -7,10 +7,17 @@ const { URL } = require('url');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// Serve the frontend search bar
+// Serve static assets and explicitly allow root scope for the Service Worker
+app.use((req, res, next) => {
+  if (req.path === '/sw.js') {
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  }
+  next();
+});
+
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Proxy endpoint
 app.get('/proxy', async (req, res) => {
   const targetUrl = req.query.url;
 
@@ -26,22 +33,24 @@ app.get('/proxy', async (req, res) => {
   }
 
   try {
-    const response = await axios.get(parsedUrl.href, {
+    const response = await axios({
+      method: req.method,
+      url: parsedUrl.href,
       responseType: 'arraybuffer',
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
       },
-      validateStatus: () => true // Forward all HTTP status codes
+      validateStatus: () => true
     });
 
     const contentType = response.headers['content-type'] || 'text/html';
 
-    // Strip frame-busting headers so pages render cleanly
+    // Strip frame-busting and restrictive CSP headers
     res.removeHeader('X-Frame-Options');
     res.removeHeader('Content-Security-Policy');
+    res.removeHeader('Content-Security-Policy-Report-Only');
     res.setHeader('Content-Type', contentType);
 
-    // Rewrite links in HTML documents so navigation stays inside the proxy
     if (contentType.includes('text/html')) {
       const html = response.data.toString('utf-8');
       const $ = cheerio.load(html);
@@ -49,7 +58,7 @@ app.get('/proxy', async (req, res) => {
       const rewriteAttr = (selector, attr) => {
         $(selector).each((_, el) => {
           const val = $(el).attr(attr);
-          if (val && !val.startsWith('data:') && !val.startsWith('javascript:')) {
+          if (val && !val.startsWith('data:') && !val.startsWith('javascript:') && !val.startsWith('#')) {
             try {
               const absolute = new URL(val, parsedUrl.href).href;
               $(el).attr(attr, `/proxy?url=${encodeURIComponent(absolute)}`);
@@ -64,12 +73,25 @@ app.get('/proxy', async (req, res) => {
       rewriteAttr('img[src]', 'src');
       rewriteAttr('form[action]', 'action');
 
+      // Inject Service Worker registration into proxied HTML pages
+      const swSnippet = `
+        <script>
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+          }
+        </script>
+      `;
+
+      if ($('head').length) {
+        $('head').prepend(swSnippet);
+      } else {
+        $.root().prepend(swSnippet);
+      }
+
       return res.status(response.status).send($.html());
     }
 
-    // Return non-HTML assets (CSS, JS, images) directly
     return res.status(response.status).send(response.data);
-
   } catch (error) {
     res.status(502).send(`Proxy Error: ${error.message}`);
   }
