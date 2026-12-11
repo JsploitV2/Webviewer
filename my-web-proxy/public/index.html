@@ -57,7 +57,6 @@
   </div>
 
   <script>
-    // Register the Service Worker on load so it's ready before navigating
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((err) => {
@@ -66,7 +65,6 @@
       });
     }
 
-    // Handle form submission and wait briefly if SW is still activating
     document.getElementById('proxyForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const rawUrl = document.getElementById('urlInput').value.trim();
