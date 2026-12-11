@@ -35,6 +35,27 @@ function buildUpstreamCookieHeader(incomingCookies, targetHost) {
   return pairs.join('; ');
 }
 
+function rewriteCssUrls(cssText, baseUrl) {
+  return cssText.replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (match, quote, rawAssetUrl) => {
+    const trimmed = (rawAssetUrl || '').trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('blob:') ||
+      trimmed.startsWith('#')
+    ) {
+      return match;
+    }
+
+    try {
+      const absolute = new URL(trimmed, baseUrl).href;
+      const proxied = `/proxy?url=${encodeURIComponent(absolute)}`; return `url(${quote}${proxied}${quote})`;
+    } catch (_) {
+      return match;
+    }
+  });
+}
+
 function renderErrorPage(res, statusCode, title, message, targetUrl) {
   const safeTitle = String(title || 'Proxy Error').replace(/[<>&"]/g, '');
   const safeMessage = String(message || 'Unable to load the requested page.').replace(/[<>&"]/g, '');
@@ -82,4 +103,9 @@ function renderErrorPage(res, statusCode, title, message, targetUrl) {
       font-size: 0.85rem;
       color: #94a3b8;
       background: #0f172a;
-      padding: 0
+      padding: 0.6rem 0.75rem;
+      border-radius: 8px;
+      word-break: break-all;
+      margin-bottom: 1.25rem;
+    }
+    .actions { display: flex; gap: 0.75rem; flex-wrap: wrap;
