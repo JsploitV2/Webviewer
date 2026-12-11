@@ -18,6 +18,7 @@ app.use((req, res, next) => {
 
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Proxy endpoint
 app.get('/proxy', async (req, res) => {
   const targetUrl = req.query.url;
 
@@ -58,7 +59,12 @@ app.get('/proxy', async (req, res) => {
       const rewriteAttr = (selector, attr) => {
         $(selector).each((_, el) => {
           const val = $(el).attr(attr);
-          if (val && !val.startsWith('data:') && !val.startsWith('javascript:') && !val.startsWith('#')) {
+          if (
+            val &&
+            !val.startsWith('data:') &&
+            !val.startsWith('javascript:') &&
+            !val.startsWith('#')
+          ) {
             try {
               const absolute = new URL(val, parsedUrl.href).href;
               $(el).attr(attr, `/proxy?url=${encodeURIComponent(absolute)}`);
@@ -73,19 +79,21 @@ app.get('/proxy', async (req, res) => {
       rewriteAttr('img[src]', 'src');
       rewriteAttr('form[action]', 'action');
 
-      // Inject Service Worker registration into proxied HTML pages
-      const swSnippet = `
+      const safeTargetJson = JSON.stringify(parsedUrl.href);
+      const clientBootSnippet = `
         <script>
+          window.__PROXY_TARGET__ = ${safeTargetJson};
           if ('serviceWorker' in navigator) {
             navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
           }
         </script>
+        <script src="/shim.js"></script>
       `;
 
       if ($('head').length) {
-        $('head').prepend(swSnippet);
+        $('head').prepend(clientBootSnippet);
       } else {
-        $.root().prepend(swSnippet);
+        $.root().prepend(clientBootSnippet);
       }
 
       return res.status(response.status).send($.html());
