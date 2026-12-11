@@ -6,6 +6,7 @@ const { URL } = require('url');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const UPSTREAM_TIMEOUT_MS = 10000;
 
 // Stores cookies set by target websites so the proxy can send them back later
 const cookieJar = new Map();
@@ -34,140 +35,51 @@ function buildUpstreamCookieHeader(incomingCookies, targetHost) {
   return pairs.join('; ');
 }
 
-// Serve static assets and explicitly allow root scope for the Service Worker
-app.use((req, res, next) => {
-  if (req.path === '/sw.js') {
-    res.setHeader('Service-Worker-Allowed', '/');
-    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-  }
-  next();
-});
+function renderErrorPage(res, statusCode, title, message, targetUrl) {
+  const safeTitle = String(title || 'Proxy Error').replace(/[<>&"]/g, '');
+  const safeMessage = String(message || 'Unable to load the requested page.').replace(/[<>&"]/g, '');
+  const safeTarget = targetUrl ? String(targetUrl).replace(/[<>&"]/g, '') : '';
 
-app.use(express.static(path.join(__dirname, 'public')));
-
-// Proxy endpoint
-app.get('/proxy', async (req, res) => {
-  const targetUrl = req.query.url;
-
-  if (!targetUrl) {
-    return res.status(400).send('Missing ?url= parameter');
-  }
-
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`);
-  } catch (err) {
-    return res.status(400).send('Invalid URL provided.');
-  }
-
-  try {
-    const incomingCookies = parseCookieHeader(req.headers.cookie || '');
-    const upstreamCookieHeader = buildUpstreamCookieHeader(incomingCookies, parsedUrl.hostname);
-
-    const requestHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      'Referer': `${parsedUrl.origin}/`
-    };
-    if (upstreamCookieHeader) {
-      requestHeaders['Cookie'] = upstreamCookieHeader;
+  res.status(statusCode).send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle}</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 1.5rem;
     }
-
-    const response = await axios({
-      method: req.method,
-      url: parsedUrl.href,
-      responseType: 'arraybuffer',
-      headers: requestHeaders,
-      validateStatus: () => true
-    });
-
-    const contentType = response.headers['content-type'] || 'text/html';
-
-    // Strip frame-busting and restrictive CSP headers
-    res.removeHeader('X-Frame-Options');
-    res.removeHeader('Content-Security-Policy');
-    res.removeHeader('Content-Security-Policy-Report-Only');
-    res.setHeader('Content-Type', contentType);
-
-    // Rewrite upstream Set-Cookie headers so they attach to your proxy domain safely
-    const setCookieHeaders = response.headers['set-cookie'];
-    if (Array.isArray(setCookieHeaders) && setCookieHeaders.length > 0) {
-      const rewrittenCookies = setCookieHeaders.map((rawCookie) => {
-        const [nvPart, ...attrs] = rawCookie.split(';');
-        const eqIdx = nvPart.indexOf('=');
-        const origName = eqIdx > 0 ? nvPart.slice(0, eqIdx).trim() : nvPart.trim();
-        const origVal = eqIdx > 0 ? nvPart.slice(eqIdx + 1).trim() : '';
-        const proxyKey = `px_${Buffer.from(`${parsedUrl.hostname}:${origName}`).toString('base64url')}`;
-
-        cookieJar.set(proxyKey, {
-          name: origName,
-          value: origVal,
-          domain: parsedUrl.hostname,
-          path: '/'
-        });
-
-        const safeAttrs = attrs
-          .map((a) => a.trim())
-          .filter((a) => !/^domain=/i.test(a) && !/^samesite=/i.test(a) && !/^secure$/i.test(a));
-        safeAttrs.push('Path=/', 'SameSite=Lax');
-
-        return `${proxyKey}=${origVal}; ${safeAttrs.join('; ')}`;
-      });
-      res.setHeader('Set-Cookie', rewrittenCookies);
+    .card {
+      width: 100%;
+      max-width: 520px;
+      padding: 2rem;
+      background: #1e293b;
+      border-radius: 12px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
     }
-
-    if (contentType.includes('text/html')) {
-      const html = response.data.toString('utf-8');
-      const $ = cheerio.load(html);
-
-      const rewriteAttr = (selector, attr) => {
-        $(selector).each((_, el) => {
-          const val = $(el).attr(attr);
-          if (
-            val &&
-            !val.startsWith('data:') &&
-            !val.startsWith('javascript:') &&
-            !val.startsWith('#')
-          ) {
-            try {
-              const absolute = new URL(val, parsedUrl.href).href;
-              $(el).attr(attr, `/proxy?url=${encodeURIComponent(absolute)}`);
-            } catch (_) {}
-          }
-        });
-      };
-
-      rewriteAttr('a[href]', 'href');
-      rewriteAttr('link[href]', 'href');
-      rewriteAttr('script[src]', 'src');
-      rewriteAttr('img[src]', 'src');
-      rewriteAttr('form[action]', 'action');
-
-      const safeTargetJson = JSON.stringify(parsedUrl.href);
-      const clientBootSnippet = `
-        <script>
-          window.__PROXY_TARGET__ = ${safeTargetJson};
-          if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
-          }
-        </script>
-        <script src="/shim.js"></script>
-      `;
-
-      if ($('head').length) {
-        $('head').prepend(clientBootSnippet);
-      } else {
-        $.root().prepend(clientBootSnippet);
-      }
-
-      return res.status(response.status).send($.html());
+    .code {
+      display: inline-block;
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: #93c5fd;
+      background: rgba(59, 130, 246, 0.15);
+      padding: 0.25rem 0.6rem;
+      border-radius: 6px;
+      margin-bottom: 0.75rem;
     }
-
-    return res.status(response.status).send(response.data);
-  } catch (error) {
-    res.status(502).send(`Proxy Error: ${error.message}`);
-  }
-});
-
-app.listen(PORT, () => {
-  console.log(`Proxy server running on http://localhost:${PORT}`);
-});
+    h1 { margin: 0 0 0.5rem; font-size: 1.4rem; }
+    p { margin: 0 0 1rem; color: #cbd5e1; line-height: 1.5; }
+    .url-box {
+      font-size: 0.85rem;
+      color: #94a3b8;
+      background: #0f172a;
+      padding: 0
