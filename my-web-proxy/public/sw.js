@@ -56,8 +56,8 @@ self.addEventListener('fetch', (event) => {
   const init = {
     method: req.method,
     headers: req.headers,
-    mode: 'cors',
-    credentials: 'omit',
+    mode: 'same-origin',
+    credentials: 'same-origin',
     redirect: 'follow'
   };
 
@@ -66,6 +66,11 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    fetch(proxiedUrl, req.method === 'GET' || req.method === 'HEAD' ? { redirect: 'follow' } : init)
+    fetch(
+      proxiedUrl,
+      req.method === 'GET' || req.method === 'HEAD'
+        ? { credentials: 'same-origin', redirect: 'follow' }
+        : init
+    )
   );
 });
